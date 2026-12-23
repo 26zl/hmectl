@@ -90,7 +90,9 @@ struct Runner {
     private func list(filter: ListFilter, json: Bool) async throws -> Int32 {
         let service = try await openSession { "list the Hide My Email aliases of \($0)" }
         defer { saveSession() }
-        let aliases = try await service.list()
+        let listing = try await service.listing()
+        warnIfIncomplete(listing.skipped)
+        let aliases = listing.aliases
             .filter { filter == .all || $0.isActive == (filter == .active) }
             .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
         if json {
@@ -109,8 +111,11 @@ struct Runner {
             "\(dryRun ? "look up" : verb) the Hide My Email alias \(Output.clean(target)) of \(account)"
         }
         defer { if !dryRun { saveSession() } }
-        let aliases = try await service.list()
-        guard let alias = AliasInput.find(target, in: aliases) else { throw HMEError.aliasNotFound(target) }
+        let listing = try await service.listing()
+        guard let alias = AliasInput.find(target, in: listing.aliases) else {
+            warnIfIncomplete(listing.skipped)
+            throw HMEError.aliasNotFound(target)
+        }
         if alias.isActive == active {
             Terminal.error("\(alias.address) is already \(active ? "active" : "inactive").")
             return 0
@@ -122,6 +127,12 @@ struct Runner {
         try await service.setActive(active, id: alias.id)
         Terminal.error("\(active ? "Reactivated" : "Deactivated") \(alias.address).")
         return 0
+    }
+
+    private func warnIfIncomplete(_ skipped: Int) {
+        if skipped > 0 {
+            Terminal.error("Warning: \(skipped) entries in Apple's list could not be read and are left out.")
+        }
     }
 
     private func login(appleID rawAppleID: String?) async throws -> Int32 {

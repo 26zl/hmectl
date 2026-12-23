@@ -24,7 +24,7 @@ struct HideMyEmailTests {
                 """
             )
         )
-        let aliases = (result["hmeEmails"] as? [[String: Any]] ?? []).compactMap(Alias.init(json:))
+        let aliases = (result["hmeEmails"] as? [[String: Any]] ?? []).compactMap { Alias(json: $0) }
         #expect(aliases.count == 2)
         #expect(aliases[0].address == "quiet_fox_1@icloud.com")
         #expect(aliases[0].createdAt == Date(timeIntervalSince1970: 1_730_000_000))
@@ -40,6 +40,21 @@ struct HideMyEmailTests {
                     #"{"success":false,"error":{"errorCode":"-41015","errorMessage":"You have reached the limit of addresses you can create at this time."}}"#
                 )
             )
+        }
+    }
+
+    @Test func refusesAnAnswerThatDoesNotSayItSucceeded() {
+        #expect(throws: HMEError.unexpectedResponse("the answer does not say whether the request succeeded")) {
+            try HideMyEmailClient.result(of: Self.response(200, #"{"result":{}}"#))
+        }
+        #expect(throws: HMEError.unexpectedResponse("the answer does not say whether the request succeeded")) {
+            try HideMyEmailClient.result(of: Self.response(200, "{}"))
+        }
+    }
+
+    @Test func explainsRateLimiting() {
+        #expect(throws: HMEError.apple("too many requests; wait a while before trying again")) {
+            try HideMyEmailClient.result(of: Self.response(429, "{}"))
         }
     }
 
@@ -219,6 +234,19 @@ struct HideMyEmailRequestTests {
     @Test func hasNoForwardingAddressWhenTheListFails() async throws {
         let (client, _) = try client(["GET /v2/hme/list": [AccountClientTests.reply(500)]])
         #expect(await client.forwardingAddress(of: Self.reserved) == nil)
+    }
+
+    @Test func countsListEntriesItCannotRead() async throws {
+        let entries: [[String: Any]] = [
+            ["anonymousId": "abc123", "hme": "quiet_fox_1@icloud.com", "isActive": false],
+            ["anonymousId": "no-state", "hme": "slow_owl_2@icloud.com"],
+            ["anonymousId": "no-address", "isActive": true],
+        ]
+        let (client, _) = try client(["GET /v2/hme/list": [Self.ok(["hmeEmails": entries])]])
+        let listing = try await client.listing()
+        #expect(listing.aliases.map(\.id) == ["abc123"])
+        #expect(listing.aliases.first?.isActive == false)
+        #expect(listing.skipped == 2)
     }
 
     @Test(arguments: [false, true])

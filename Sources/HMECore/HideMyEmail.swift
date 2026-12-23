@@ -28,12 +28,17 @@ public struct Alias: Codable, Sendable, Equatable {
         self.forwardTo = forwardTo
     }
 
-    /// One entry of Apple's `hmeEmails` list or the `hme` object of a reserve answer.
-    init?(json: [String: Any]) {
-        guard let id = json["anonymousId"] as? String, let address = json["hme"] as? String else { return nil }
+    /// One entry of Apple's `hmeEmails` list or the `hme` object of a reserve answer. A list entry
+    /// must say whether it is active (`requireActive`); guessing could report the wrong state.
+    init?(json: [String: Any], requireActive: Bool = false) {
+        guard let id = json["anonymousId"] as? String, !id.isEmpty, let address = json["hme"] as? String else {
+            return nil
+        }
+        let active = json["isActive"] as? Bool
+        guard active != nil || !requireActive else { return nil }
         self.init(
             id: id, address: address, label: json["label"] as? String ?? "", note: json["note"] as? String ?? "",
-            isActive: json["isActive"] as? Bool ?? true,
+            isActive: active ?? true,
             createdAt: (json["createTimestamp"] as? NSNumber).map {
                 Date(timeIntervalSince1970: $0.doubleValue / 1000)
             },
@@ -59,18 +64,25 @@ public struct HideMyEmailClient: Sendable {
 
     public func reserve(address: String, label: String, note: String) async throws -> Alias {
         let result = try await call("POST", "/v1/hme/reserve", body: ["hme": address, "label": label, "note": note])
-        guard let alias = (result["hme"] as? [String: Any]).flatMap(Alias.init(json:)) ?? Alias(json: result),
+        guard let alias = (result["hme"] as? [String: Any]).flatMap { Alias(json: $0) } ?? Alias(json: result),
             AliasInput.isPlausibleAddress(alias.address)
         else { throw HMEError.unexpectedResponse("Apple did not confirm the new alias") }
         return alias
     }
 
     public func list() async throws -> [Alias] {
+        try await listing().aliases
+    }
+
+    /// The aliases, and how many entries Apple sent that could not be read, so a caller can say
+    /// that the list is incomplete instead of presenting it as everything.
+    public func listing() async throws -> (aliases: [Alias], skipped: Int) {
         let result = try await call("GET", "/v2/hme/list")
         guard let entries = result["hmeEmails"] as? [[String: Any]] else {
             throw HMEError.unexpectedResponse("the alias list is missing")
         }
-        return entries.compactMap(Alias.init(json:))
+        let aliases = entries.compactMap { Alias(json: $0, requireActive: true) }
+        return (aliases, entries.count - aliases.count)
     }
 
     /// Where mail sent to `alias` goes. Apple's reserve answer leaves it out, so this falls back
@@ -78,7 +90,7 @@ public struct HideMyEmailClient: Sendable {
     public func forwardingAddress(of alias: Alias) async -> String? {
         if let forwardTo = alias.forwardTo { return forwardTo }
         guard let result = try? await call("GET", "/v2/hme/list") else { return nil }
-        let entries = (result["hmeEmails"] as? [[String: Any]])?.compactMap(Alias.init(json:)) ?? []
+        let entries = (result["hmeEmails"] as? [[String: Any]])?.compactMap { Alias(json: $0) } ?? []
         return entries.first { $0.id == alias.id }?.forwardTo ?? result["selectedForwardTo"] as? String
     }
 
@@ -110,11 +122,16 @@ public struct HideMyEmailClient: Sendable {
             throw HMEError.webAccessDisabled
         case 401, 403, 421, 450:
             throw HMEError.sessionExpired
+        case 429:
+            throw HMEError.apple("too many requests; wait a while before trying again")
         default:
             throw HMEError.unexpectedResponse("Hide My Email returned HTTP \(response.status)")
         }
         let json = try jsonObject(response.body)
-        if json["success"] as? Bool == false {
+        guard let success = json["success"] as? Bool else {
+            throw HMEError.unexpectedResponse("the answer does not say whether the request succeeded")
+        }
+        if !success {
             let message = (json["error"] as? [String: Any])?["errorMessage"] as? String
             throw HMEError.apple(message ?? "the request failed")
         }
