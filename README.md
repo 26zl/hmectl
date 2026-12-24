@@ -66,6 +66,11 @@ path, on stderr), `--help` and `--version`. Data goes to stdout and messages to 
 Exit status: `0` success, `1` error, `2` usage error, `3` not signed in or session expired,
 `4` cancelled. `logout` exits with `1` if Apple did not confirm the sign-out.
 
+`--json` prints an alias as `id`, `address`, `label`, `note`, `active` (boolean), `created` (ISO 8601, left
+out when unknown) and `forwardTo` (left out when unknown); `list --json` prints an array of them, newest first,
+and `status --json` prints `signedIn`, `appleID` and `savedAt`. If Apple's answer is missing a field hmectl needs,
+it stops with exit status `1` instead of guessing, and `list` warns on stderr about entries it had to leave out.
+
 hmectl does not delete aliases; do that in Settings (Apple Account > iCloud > Hide My Email).
 
 ## Security

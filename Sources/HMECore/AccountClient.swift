@@ -376,6 +376,7 @@ public final class AccountClient: @unchecked Sendable {
             return .wrongCredentials
         }
         if response.status == 412 { return .actionNeededInBrowser }
+        if response.status == 429 { return .apple("too many sign-in attempts; wait a while before trying again") }
         if let message = error?.message, !message.isEmpty { return .apple(message) }
         return .unexpectedResponse("sign-in returned HTTP \(response.status)")
     }
